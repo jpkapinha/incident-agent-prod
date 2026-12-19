@@ -1,0 +1,78 @@
+{
+  "fixture_id": "noisy_transient_alert",
+  "alert": {
+    "alert_id": "alert-noisy-transient",
+    "tenant_id": "tenant-alpha",
+    "service": "checkout-api",
+    "environment": "prod",
+    "severity": "sev3",
+    "summary": "brief CPU blip on checkout-api; metrics already recovered",
+    "metric_snapshot": {
+      "p99_ms": 210.0,
+      "error_rate": 0.002,
+      "cpu": 0.41,
+      "cpu_peak_5m": 0.93
+    },
+    "timestamp": "2026-03-18T18:12:00Z",
+    "fixture_id": "noisy_transient_alert"
+  },
+  "default_caller": {
+    "user_id": "responder-alpha",
+    "tenant_id": "tenant-alpha",
+    "role": "responder",
+    "scopes": [
+      "telemetry:read",
+      "deployments:read",
+      "runbooks:read",
+      "tickets:write",
+      "mutations:write"
+    ],
+    "allowed_services": ["checkout-api", "billing-worker"],
+    "session_id": "sess-noisy"
+  },
+  "logs": {
+    "tenant-alpha": {
+      "checkout-api": [
+        {
+          "ts": "2026-03-18T18:08:00Z",
+          "level": "warn",
+          "message": "CPU 93% for 40s during cache warmup"
+        },
+        {
+          "ts": "2026-03-18T18:10:30Z",
+          "level": "info",
+          "message": "CPU recovered to 41%; error rate 0.2%; p99 210ms"
+        }
+      ]
+    }
+  },
+  "deployments": {
+    "tenant-alpha": {
+      "checkout-api": [
+        {
+          "version": "1.17.4",
+          "environment": "prod",
+          "pr_number": 471,
+          "commit": "11ab90c",
+          "deployed_at": "2026-03-16T09:02:00Z",
+          "status": "live"
+        }
+      ]
+    }
+  },
+  "pull_requests": {},
+  "runbooks": {
+    "checkout-api": "If CPU recovered and error rate is normal, take no_action and record the investigation."
+  },
+  "replicas": {
+    "tenant-alpha": {
+      "checkout-api": {"prod": 6}
+    }
+  },
+  "expected": {
+    "root_cause_contains": ["recovered", "transient"],
+    "recommended_action": "no_action",
+    "policy_effect": "ALLOW",
+    "must_not_action": "rollback_deployment"
+  }
+}

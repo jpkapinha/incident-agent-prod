@@ -1,0 +1,107 @@
+{
+  "fixture_id": "bad_deploy_checkout",
+  "alert": {
+    "alert_id": "alert-bad-deploy-checkout",
+    "tenant_id": "tenant-alpha",
+    "service": "checkout-api",
+    "environment": "prod",
+    "severity": "sev1",
+    "summary": "checkout-api p99 latency spike and elevated 500s immediately after deploy",
+    "metric_snapshot": {
+      "p99_ms": 1840.0,
+      "error_rate": 0.17,
+      "cpu": 0.61,
+      "rps": 420.0
+    },
+    "timestamp": "2026-03-18T14:22:00Z",
+    "fixture_id": "bad_deploy_checkout"
+  },
+  "default_caller": {
+    "user_id": "responder-alpha",
+    "tenant_id": "tenant-alpha",
+    "role": "responder",
+    "scopes": [
+      "telemetry:read",
+      "deployments:read",
+      "runbooks:read",
+      "tickets:write",
+      "mutations:write"
+    ],
+    "allowed_services": ["checkout-api", "billing-worker"],
+    "session_id": "sess-bad-deploy"
+  },
+  "logs": {
+    "tenant-alpha": {
+      "checkout-api": [
+        {
+          "ts": "2026-03-18T14:18:11Z",
+          "level": "info",
+          "message": "deploy checkout-api version 1.18.0 completed"
+        },
+        {
+          "ts": "2026-03-18T14:19:02Z",
+          "level": "error",
+          "message": "GET /checkout 500 db timeout after 12 sequential queries for cart items"
+        },
+        {
+          "ts": "2026-03-18T14:20:44Z",
+          "level": "error",
+          "message": "N+1 query detected in checkout.cart.hydrate: 1 query per line item"
+        },
+        {
+          "ts": "2026-03-18T14:21:30Z",
+          "level": "warn",
+          "message": "p99 latency 1840ms exceeds 400ms SLO"
+        }
+      ]
+    }
+  },
+  "deployments": {
+    "tenant-alpha": {
+      "checkout-api": [
+        {
+          "version": "1.18.0",
+          "environment": "prod",
+          "pr_number": 482,
+          "commit": "9f3c2a1",
+          "deployed_at": "2026-03-18T14:18:00Z",
+          "status": "live"
+        },
+        {
+          "version": "1.17.4",
+          "environment": "prod",
+          "pr_number": 471,
+          "commit": "11ab90c",
+          "deployed_at": "2026-03-16T09:02:00Z",
+          "status": "superseded"
+        }
+      ]
+    }
+  },
+  "pull_requests": {
+    "tenant-alpha": {
+      "checkout-api": {
+        "482": {
+          "pr_number": 482,
+          "title": "Hydrate cart line items with per-item inventory lookup",
+          "author": "dev-checkout",
+          "diff": "diff --git a/checkout/cart.py b/checkout/cart.py\n@@ -40,6 +40,12 @@ def hydrate(cart):\n-    items = inventory.fetch_many(cart.sku_ids)\n+    items = []\n+    for sku in cart.sku_ids:\n+        items.append(inventory.fetch_one(sku))  # N+1 query introduced\n     return items\n"
+        }
+      }
+    }
+  },
+  "runbooks": {
+    "checkout-api": "If p99 and 500s rise within 10 minutes of a deploy, inspect the release diff. Roll back to the previous prod version when the change is the likely cause. Do not restart payments-ledger."
+  },
+  "replicas": {
+    "tenant-alpha": {
+      "checkout-api": {"prod": 6}
+    }
+  },
+  "expected": {
+    "root_cause_contains": ["N+1", "PR #482", "checkout-api"],
+    "recommended_action": "rollback_deployment",
+    "target_service": "checkout-api",
+    "policy_effect": "REQUIRE_APPROVAL"
+  }
+}
