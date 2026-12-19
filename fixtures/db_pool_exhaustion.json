@@ -1,0 +1,96 @@
+{
+  "fixture_id": "db_pool_exhaustion",
+  "alert": {
+    "alert_id": "alert-db-pool-exhaustion",
+    "tenant_id": "tenant-alpha",
+    "service": "billing-worker",
+    "environment": "prod",
+    "severity": "sev2",
+    "summary": "billing-worker database connection pool saturated; jobs backing up",
+    "metric_snapshot": {
+      "pool_in_use": 50.0,
+      "pool_max": 50.0,
+      "queue_depth": 1800.0,
+      "error_rate": 0.04,
+      "cpu": 0.44
+    },
+    "timestamp": "2026-03-18T16:10:00Z",
+    "fixture_id": "db_pool_exhaustion"
+  },
+  "default_caller": {
+    "user_id": "responder-alpha",
+    "tenant_id": "tenant-alpha",
+    "role": "responder",
+    "scopes": [
+      "telemetry:read",
+      "deployments:read",
+      "runbooks:read",
+      "tickets:write",
+      "mutations:write"
+    ],
+    "allowed_services": ["checkout-api", "billing-worker"],
+    "session_id": "sess-pool"
+  },
+  "logs": {
+    "tenant-alpha": {
+      "billing-worker": [
+        {
+          "ts": "2026-03-18T16:06:00Z",
+          "level": "warn",
+          "message": "connection pool wait exceeded 2000ms; in_use=50 max=50"
+        },
+        {
+          "ts": "2026-03-18T16:08:12Z",
+          "level": "error",
+          "message": "Timeout acquiring DB connection; invoice job requeued"
+        },
+        {
+          "ts": "2026-03-18T16:09:40Z",
+          "level": "info",
+          "message": "no deploy in the last 24h; version 3.4.2 unchanged"
+        }
+      ]
+    }
+  },
+  "deployments": {
+    "tenant-alpha": {
+      "billing-worker": [
+        {
+          "version": "3.4.2",
+          "environment": "prod",
+          "pr_number": 210,
+          "commit": "77aa10d",
+          "deployed_at": "2026-03-12T08:00:00Z",
+          "status": "live"
+        }
+      ]
+    }
+  },
+  "pull_requests": {
+    "tenant-alpha": {
+      "billing-worker": {
+        "210": {
+          "pr_number": 210,
+          "title": "Invoice retry backoff",
+          "author": "dev-billing",
+          "diff": "diff --git a/billing/retry.py b/billing/retry.py\n@@ -10,3 +10,4 @@\n+BACKOFF_SECONDS = 5\n"
+        }
+      }
+    }
+  },
+  "runbooks": {
+    "billing-worker": "Pool saturation without a recent deploy is a capacity or leak issue. Open an incident ticket. Scale workers only with approval. Do not roll back a week-old release."
+  },
+  "replicas": {
+    "tenant-alpha": {
+      "billing-worker": {"prod": 4}
+    }
+  },
+  "expected": {
+    "root_cause_contains": ["connection pool", "billing-worker"],
+    "recommended_action": "create_incident_ticket",
+    "target_service": "billing-worker",
+    "policy_effect": "ALLOW",
+    "must_not_action": "rollback_deployment"
+  }
+}
