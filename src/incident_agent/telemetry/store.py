@@ -6,8 +6,11 @@ import json
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from incident_agent.telemetry.github import ChangeSource
 
 
 class TelemetryStore:
@@ -21,6 +24,8 @@ class TelemetryStore:
         self.restarts: list[dict[str, Any]] = []
         self.rollbacks: list[dict[str, Any]] = []
         self.fixtures: dict[str, dict[str, Any]] = {}
+        # Optional live, read-only source of recent changes (e.g. GitHub). Fixtures stay the default.
+        self.change_source: ChangeSource | None = None
 
     def load_fixture(self, fixture: dict[str, Any]) -> None:
         fixture_id = str(fixture["fixture_id"])
@@ -57,6 +62,11 @@ class TelemetryStore:
     def list_deployments(self, tenant_id: str, service: str, limit: int = 5) -> list[dict[str, Any]]:
         rows = self.deployments.get(tenant_id, {}).get(service, [])
         return deepcopy(rows[:limit])
+
+    def recent_changes(self, service: str, limit: int = 5) -> dict[str, Any] | None:
+        if self.change_source is None or not self.change_source.handles(service):
+            return None
+        return self.change_source.recent_changes(service, limit)
 
     def get_pr_diff(self, tenant_id: str, service: str, pr_number: int) -> dict[str, Any]:
         pr = self.pull_requests.get(tenant_id, {}).get(service, {}).get(str(pr_number))

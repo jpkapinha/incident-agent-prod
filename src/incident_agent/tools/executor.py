@@ -37,7 +37,11 @@ class ToolExecutor:
             return {"logs": logs, "count": len(logs)}
         if isinstance(parsed, ListRecentDeploymentsArgs):
             deployments = self.store.list_deployments(parsed.tenant_id, parsed.service, parsed.limit)
-            return {"deployments": deployments}
+            result: dict[str, Any] = {"deployments": deployments}
+            changes = self.store.recent_changes(parsed.service, parsed.limit)
+            if changes is not None:
+                result["changes"] = changes
+            return result
         if isinstance(parsed, GetPrDiffArgs):
             return self.store.get_pr_diff(parsed.tenant_id, parsed.service, parsed.pr_number)
         if isinstance(parsed, FetchRunbookArgs):

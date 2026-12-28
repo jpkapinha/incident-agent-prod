@@ -36,7 +36,9 @@ def get_runtime() -> Runtime:
     if _runtime is None:
         _runtime = build_runtime(memory=False)
         if not _runtime.store.fixtures:
+            change_source = _runtime.store.change_source
             _runtime.store = load_fixtures("fixtures")
+            _runtime.store.change_source = change_source
             _runtime.executor.store = _runtime.store
     return _runtime
 
