@@ -9,8 +9,10 @@ import typer
 import uvicorn
 
 from incident_agent.agent.production import ProductionIncidentAgent
-from incident_agent.governance.identity import CallerContext
-from incident_agent.models import IncidentAlert
+from incident_agent.config import load_settings
+from incident_agent.governance.assertions import CallerAssertionError, mint_caller_assertion
+from incident_agent.governance.identity import ROLE_SCOPES, CallerContext
+from incident_agent.models import IncidentAlert, Role
 from incident_agent.runtime import build_runtime
 from incident_agent.telemetry.store import load_fixture_file
 
@@ -33,6 +35,48 @@ def triage(
 @app.command()
 def serve(host: str = "0.0.0.0", port: int = 8080) -> None:
     uvicorn.run("incident_agent.api.app:app", host=host, port=port, reload=False)
+
+
+@app.command("mint-assertion")
+def mint_assertion(
+    user_id: str = typer.Option(..., help="Subject (sub) of the assertion"),
+    tenant_id: str = typer.Option(...),
+    role: Role = typer.Option(Role.RESPONDER),
+    allowed_services: str = typer.Option(..., help="Comma-separated services"),
+    session_id: str = typer.Option(...),
+    scopes: str = typer.Option("", help="Comma-separated scopes; defaults to the role's scopes"),
+    ttl_seconds: int = typer.Option(300, min=1, max=3600),
+) -> None:
+    """Mint a local HS256 caller assertion. A stand-in for an IdP, for local testing only."""
+    settings = load_settings()
+    key = settings.assertion_signing_key.get_secret_value() if settings.assertion_signing_key else ""
+    if not key or not settings.assertion_issuer:
+        typer.echo(
+            "Set INCIDENT_AGENT_ASSERTION_SIGNING_KEY and INCIDENT_AGENT_ASSERTION_ISSUER first.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    scope_list = [part.strip() for part in scopes.split(",") if part.strip()] or sorted(ROLE_SCOPES[role])
+    caller = CallerContext(
+        user_id=user_id,
+        tenant_id=tenant_id,
+        role=role,
+        scopes=tuple(scope_list),
+        allowed_services=tuple(part.strip() for part in allowed_services.split(",") if part.strip()),
+        session_id=session_id,
+    )
+    try:
+        token = mint_caller_assertion(
+            caller,
+            signing_key=key,
+            issuer=settings.assertion_issuer,
+            audience=settings.assertion_audience,
+            ttl_seconds=ttl_seconds,
+        )
+    except CallerAssertionError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(token)
 
 
 @app.command("demo-ep1")
