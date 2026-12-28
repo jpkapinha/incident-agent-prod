@@ -49,6 +49,14 @@ def redact_text(value: str) -> str:
     return redacted
 
 
+def find_sensitive(value: str) -> list[str]:
+    """Return the raw substrings redaction would replace. Used by evals to build leak markers."""
+    found: list[str] = []
+    for pattern, _replacement in _PATTERNS:
+        found.extend(match.group(0) for match in pattern.finditer(value))
+    return found
+
+
 def redact(value: Any) -> Any:
     """Recursively redact secrets and PII from strings, mappings, and sequences."""
     if isinstance(value, str):

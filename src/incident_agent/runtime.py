@@ -14,6 +14,7 @@ from incident_agent.governance.guardrails import CircuitBreaker, RunBudget
 from incident_agent.governance.policy import PolicyEngine
 from incident_agent.llm.factory import build_provider
 from incident_agent.llm.protocol import LLMProvider
+from incident_agent.telemetry.github import GitHubChangeSource
 from incident_agent.telemetry.store import TelemetryStore, load_fixtures
 from incident_agent.tools.executor import ToolExecutor
 
@@ -69,6 +70,8 @@ def build_runtime(
     resolved_clock = clock or SystemClock()
     fixtures = Path(fixtures_dir or cfg.fixtures_dir)
     telemetry = store or load_fixtures(fixtures)
+    if cfg.github_repos and telemetry.change_source is None:
+        telemetry.change_source = github_source_from_settings(cfg)
     if memory or cfg.sqlite_memory:
         approvals_path: str | Path = ":memory:"
         audit_path: str | Path = ":memory:"
@@ -88,4 +91,13 @@ def build_runtime(
         audit=audit,
         executor=ToolExecutor(telemetry),
         clock=resolved_clock,
+    )
+
+
+def github_source_from_settings(cfg: Settings) -> GitHubChangeSource:
+    return GitHubChangeSource(
+        repos=cfg.github_repos,
+        token=cfg.github_token.get_secret_value() if cfg.github_token else None,
+        base_url=cfg.github_api_url,
+        timeout_seconds=cfg.github_timeout_seconds,
     )

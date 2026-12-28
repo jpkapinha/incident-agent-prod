@@ -30,6 +30,10 @@ data/
 *.db-journal
 *.jsonl
 
+# Real-model benchmark output (opt-in, never committed)
+evals/results/*
+!evals/results/README.md
+
 # Editors / OS
 .idea/
 .vscode/

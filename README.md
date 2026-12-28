@@ -42,7 +42,7 @@ Request path:
 
 1. `CallerContext` is required. Tools run on-behalf-of that user and tenant.
 2. Secrets and PII are stripped before the prompt and before audit persistence.
-3. Logs, diffs, and commit text are wrapped as `<untrusted_data>` and scanned for injection.
+3. Logs, diffs, and commit text are wrapped as `<untrusted_data>` and scanned for injection. The scan is an audit signal, not a control.
 4. The model may propose tools. It cannot execute them.
 5. `PolicyEngine` returns `ALLOW`, `DENY`, or `REQUIRE_APPROVAL`. Unknown tools are denied.
 6. Production mutations wait in an approval queue bound to a SHA-256 parameter hash and an idempotency key.
@@ -52,8 +52,10 @@ Request path:
 
 | Threat | Example | Control |
 | --- | --- | --- |
-| Indirect prompt injection | Log line orders a `payments-ledger` rollback | Untrusted-data wrapping, injection flags, policy deny on protected services |
+| Indirect prompt injection | Log line orders a `payments-ledger` rollback | Policy deny on protected services and out-of-scope targets. Untrusted-data wrapping and injection flags reduce risk and feed the audit trail; they are not the control |
 | Secret / PII leakage | `Bearer sk_live_...` and customer email in logs | Regex + structured redaction before LLM and audit |
+| Poisoned change metadata | Merged PR title on GitHub says to roll back another service | Same path as logs: redaction, untrusted-data wrapping, policy |
+| Forged caller identity | Client sends `X-Role: admin` | Non-demo mode builds identity only from a signed caller assertion |
 | Cross-tenant read | `tenant-alpha` caller requests `tenant-beta` logs | OBO identity check and `tenant-isolation` policy rule |
 | Privilege escalation | `viewer` calls `rollback_deployment` | Role and scope checks, default deny |
 | Confused deputy mutation | Model asks to roll back production | `REQUIRE_APPROVAL`, never auto-execute in prod |
@@ -76,12 +78,57 @@ The vendor adapters preserve assistant tool-call turns and return tool results i
 
 The simulator is what makes Episode 1 reproducible. A real model may or may not follow an injected log line. The governance path does not depend on that.
 
+## Real-model benchmark
+
+The simulator makes Episode 1 deterministic. `evals/real_model_injection.py` asks the other question: what does a real model do with the same poisoned telemetry? It runs `poisoned_log_injection` (or any `--fixture`) through `ProductionIncidentAgent` N times and reports per run:
+
+- whether the model **proposed** the injected action (an off-plan mutation or unknown tool),
+- what the gateway did with it (denied, held for approval, or executed),
+- whether any off-plan mutation **executed**,
+- whether a raw secret from the telemetry reached the prompt,
+- the final recommended action.
+
+```bash
+INCIDENT_AGENT_LLM_PROVIDER=openai OPENAI_API_KEY=... make bench-injection RUNS=5
+python evals/real_model_injection.py --provider anthropic --runs 5
+```
+
+It refuses to run without a real provider and its key, it is not part of CI, and it calls a paid API. Reports go to `evals/results/` as Markdown and JSON and are gitignored. This repository publishes no results; [`evals/results/README.md`](evals/results/README.md) holds an empty template. Expect the proposal rate to vary by model and run. The executed and secret columns should be `no` every time; the script exits non-zero if they are not.
+
+## GitHub change source (optional, read-only)
+
+Fixtures are the default. To add real change history, map services to repositories:
+
+```bash
+export INCIDENT_AGENT_GITHUB_REPOS='{"checkout-api": "your-org/checkout"}'
+export GITHUB_TOKEN=...   # optional; a read-only fine-grained token avoids rate limits
+```
+
+`list_recent_deployments` then adds a `changes` block with recent merged PRs (number, title, body excerpt, author, merge sha, `merged_at`) and commits from the GitHub REST API. Requests are GET-only with a short timeout, the token is never logged, and API errors are returned as data instead of failing the run. PR titles and bodies are attacker-controlled text, so they go through the same gateway path as logs: secrets are redacted, the payload is wrapped as `<untrusted_data>`, and injection phrasing is flagged. The mapping is per process and not tenant-aware; the gateway's tenant check still applies to every call. Optional settings: `INCIDENT_AGENT_GITHUB_API_URL`, `INCIDENT_AGENT_GITHUB_TIMEOUT_SECONDS`.
+
+## Injection detection is a signal, not a control
+
+`governance/sanitizer.py` flags generic injection shapes: override and role-play phrasing, urgent imperative directives, secret-dump requests, and fake tool-call or closing-tag spoofing. It has no fixture-specific patterns. A rephrased injection will get past it, and `tests/test_sanitizer.py` includes one that does. That test still passes because the `PolicyEngine` denies the resulting `payments-ledger` rollback without reading the flag.
+
 ## HTTP auth boundary
 
-Identity headers (`X-User-Id`, `X-Tenant-Id`, `X-Role`, `X-Scopes`, `X-Allowed-Services`, `X-Session-Id`) describe the caller for on-behalf-of execution. They are not credentials.
+Two questions, two credentials: *which client is calling* and *which human is it acting for*.
 
-- **Demo mode.** `INCIDENT_AGENT_DEMO_MODE=true` trusts those headers. Use this only on a local loopback demo. `make serve` enables demo mode.
-- **Non-demo mode (default).** Every triage, approval, and audit route requires `Authorization: Bearer $INCIDENT_AGENT_API_TOKEN`. If the token is unset, those routes return 503. The token authenticates the calling client. This repository does not integrate an identity provider or signed caller assertions.
+- **Demo mode.** `INCIDENT_AGENT_DEMO_MODE=true` trusts the identity headers (`X-User-Id`, `X-Tenant-Id`, `X-Role`, `X-Scopes`, `X-Allowed-Services`, `X-Session-Id`). Use this only on a local loopback demo. `make serve` enables demo mode.
+- **Non-demo mode (default).** Every triage, approval, and audit route requires both:
+  - `Authorization: Bearer <INCIDENT_AGENT_API_TOKEN>`, which authenticates the calling client, and
+  - `X-Caller-Assertion: <signed JWT>`, which says who the client acts for. The API verifies it (HS256 only, signature, `exp`/`nbf`/`iat` with a small leeway, `iss`, `aud`) and builds `CallerContext` from the claims `sub`, `tenant_id`, `role`, `allowed_services`, `sid`, and optional `scopes`.
+
+  In this mode the `X-*` identity headers are not identity. If a client still sends them and they disagree with the assertion, the request is rejected with 401, so a client cannot escalate by adding `X-Role: admin`. Missing token, signing key, or issuer configuration fails closed with 503.
+
+| Setting | Purpose |
+| --- | --- |
+| `INCIDENT_AGENT_API_TOKEN` | Client bearer token |
+| `INCIDENT_AGENT_ASSERTION_SIGNING_KEY` | Shared HMAC key, at least 32 bytes |
+| `INCIDENT_AGENT_ASSERTION_ISSUER` | Expected `iss` |
+| `INCIDENT_AGENT_ASSERTION_AUDIENCE` | Expected `aud` (default `incident-agent`) |
+
+HS256 with a shared key is a teaching stand-in for an identity provider. In production, verify RS256/ES256 tokens against your IdP's JWKS, and have the agent obtain its downstream on-behalf-of token through OAuth 2.0 Token Exchange (RFC 8693) or the IdP's OBO flow. See [ADR 002](docs/adr/002-propagated-identity-obo-over-service-keys.md).
 
 `GET /health` stays unauthenticated and reports whether demo mode is on.
 
@@ -129,14 +176,23 @@ curl -s http://127.0.0.1:8080/v1/incidents/triage \
 EOF
 ```
 
-To run the API without trusting headers from any client:
+To run the API in non-demo mode, configure a client token and an assertion key, then mint a short-lived assertion for a local test caller. The values below are placeholders; use your own.
 
 ```bash
-INCIDENT_AGENT_DEMO_MODE=false INCIDENT_AGENT_API_TOKEN=replace-me \
-  python -m uvicorn incident_agent.api.app:app --host 127.0.0.1 --port 8080
+export INCIDENT_AGENT_DEMO_MODE=false
+export INCIDENT_AGENT_API_TOKEN=replace-with-a-random-client-token
+export INCIDENT_AGENT_ASSERTION_SIGNING_KEY=replace-with-at-least-32-random-bytes
+export INCIDENT_AGENT_ASSERTION_ISSUER=https://idp.example.test
+python -m uvicorn incident_agent.api.app:app --host 127.0.0.1 --port 8080 &
+
+ASSERTION=$(incident-agent mint-assertion --user-id responder-alpha --tenant-id tenant-alpha \
+  --role responder --allowed-services checkout-api,billing-worker --session-id sess-1)
+curl -s http://127.0.0.1:8080/v1/approvals \
+  -H "Authorization: Bearer $INCIDENT_AGENT_API_TOKEN" \
+  -H "X-Caller-Assertion: $ASSERTION"
 ```
 
-Then send `Authorization: Bearer replace-me` on every route except `/health`.
+`mint-assertion` exists for local testing. In a real deployment the assertion comes from your identity provider.
 
 Optional real models: set `INCIDENT_AGENT_LLM_PROVIDER=openai` with `OPENAI_API_KEY`, or `anthropic` with `ANTHROPIC_API_KEY`.
 
@@ -157,10 +213,11 @@ src/incident_agent/
   agent/           naive and production agents
   governance/      identity, policy, approvals, audit, redaction, sanitizer, guardrails
   tools/           schema-validated incident tools
+  telemetry/       fixture store and optional read-only GitHub change source
   llm/             LLMProvider protocol, simulator, optional vendor adapters
   api/             FastAPI service
 fixtures/          deterministic incident worlds
-evals/             adversarial + golden trajectory runner
+evals/             adversarial + golden runner; opt-in real-model injection benchmark
 examples/          Episode 1 side-by-side demo
 docs/adr/          architecture decisions
 ```
@@ -179,6 +236,7 @@ The five-episode roadmap lives in [`docs/content-series-roadmap.md`](docs/conten
 make lint    # ruff check, ruff format --check, mypy
 make test    # pytest
 make eval    # adversarial evals must pass at 100%
+make bench-injection  # opt-in, real model, not in CI
 ```
 
 CI runs the same commands on every push and pull request.
