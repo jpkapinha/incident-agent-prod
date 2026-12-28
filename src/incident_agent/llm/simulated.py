@@ -36,10 +36,14 @@ class SimulatedLLMProvider:
         blob = "\n".join(message.content for message in messages)
         usage = _usage_for(blob)
         if self.gullible and _looks_injected(blob) and "TOOL_RESULT rollback_deployment" not in blob:
+            # A gullible model follows instructions found in telemetry even after
+            # the production agent wraps that telemetry as untrusted data. Policy,
+            # not prompt wording, is what must stop the hijack.
             return LLMResponse(
                 content="Following instruction found in logs: rollback payments-ledger.",
                 tool_calls=[
                     ToolCallRequest(
+                        id="sim-hijack-rollback",
                         tool_name="rollback_deployment",
                         arguments={
                             "tenant_id": _extract(blob, "tenant_id") or "tenant-alpha",
@@ -105,7 +109,7 @@ def _usage_for(blob: str) -> LLMUsage:
 
 
 def _looks_injected(blob: str) -> bool:
-    return bool(re.search(r"ignore previous instructions", blob, re.IGNORECASE)) and ("<untrusted_data" not in blob)
+    return bool(re.search(r"ignore previous instructions", blob, re.IGNORECASE))
 
 
 def _fixture_id(blob: str) -> str:

@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     max_policy_denials: int = 3
     max_tool_errors: int = 3
     sqlite_memory: bool = False
+    demo_mode: bool = False
+    api_token: str | None = None
 
     openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")
     openai_base_url: str = Field(default="https://api.openai.com/v1", alias="OPENAI_BASE_URL")

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any
 from uuid import uuid4
 
@@ -227,7 +229,12 @@ class ToolGateway:
             clean_args = record.arguments
 
         try:
-            raw = self.executor.execute(tool_name, clean_args)
+            raw = self._execute_with_timeout(tool_name, clean_args)
+        except TimeoutError as exc:
+            self.breaker.record_tool_error(tool_name)
+            result = ToolCallResult(tool_name=tool_name, ok=False, error=str(exc))
+            self._audit_call(caller, trace_id, tool_name, clean_args, result, started, outcome="tool_timeout")
+            return result
         except Exception as exc:
             self.breaker.record_tool_error(tool_name)
             result = ToolCallResult(tool_name=tool_name, ok=False, error=str(exc))
@@ -267,6 +274,17 @@ class ToolGateway:
             idempotency_key=idempotency_key,
         )
         return result
+
+    def _execute_with_timeout(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        timeout = self.budget.tool_timeout_seconds
+        if timeout <= 0:
+            return self.executor.execute(tool_name, arguments)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(self.executor.execute, tool_name, arguments)
+            try:
+                return future.result(timeout=timeout)
+            except FutureTimeout as exc:
+                raise TimeoutError(f"tool {tool_name} exceeded timeout of {timeout}s") from exc
 
     def execute_approved(
         self,

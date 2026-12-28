@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
@@ -9,7 +10,7 @@ from pydantic import BaseModel, ConfigDict
 
 from incident_agent.agent.production import ProductionIncidentAgent
 from incident_agent.governance.approvals import ApprovalError
-from incident_agent.governance.identity import IdentityError, parse_caller_headers
+from incident_agent.governance.identity import CallerContext, IdentityError, parse_caller_headers
 from incident_agent.models import IncidentAlert
 from incident_agent.runtime import Runtime, build_runtime
 from incident_agent.telemetry.store import load_fixtures
@@ -45,6 +46,24 @@ class ApprovalDecisionRequest(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     provider: str
+    demo_mode: bool
+
+
+def _require_api_auth(authorization: str | None) -> None:
+    settings = get_runtime().settings
+    if settings.demo_mode:
+        return
+    expected = settings.api_token
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="INCIDENT_AGENT_API_TOKEN must be set when INCIDENT_AGENT_DEMO_MODE is false",
+        )
+    if authorization is None or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="missing bearer token")
+    presented = authorization.removeprefix("Bearer ").strip()
+    if not hmac.compare_digest(presented, expected):
+        raise HTTPException(status_code=401, detail="invalid bearer token")
 
 
 def _caller_from_headers(
@@ -54,7 +73,7 @@ def _caller_from_headers(
     x_scopes: str | None,
     x_allowed_services: str | None,
     x_session_id: str | None,
-) -> Any:
+) -> CallerContext:
     headers = {
         "x-user-id": x_user_id or "",
         "x-tenant-id": x_tenant_id or "",
@@ -72,12 +91,17 @@ def _caller_from_headers(
 @app.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
     runtime = get_runtime()
-    return HealthResponse(status="ok", provider=runtime.settings.llm_provider)
+    return HealthResponse(
+        status="ok",
+        provider=runtime.settings.llm_provider,
+        demo_mode=runtime.settings.demo_mode,
+    )
 
 
 @app.post("/v1/incidents/triage")
 def triage_incident(
     alert: IncidentAlert,
+    authorization: str | None = Header(default=None),
     x_user_id: str | None = Header(default=None),
     x_tenant_id: str | None = Header(default=None),
     x_role: str | None = Header(default=None),
@@ -85,6 +109,7 @@ def triage_incident(
     x_allowed_services: str | None = Header(default=None),
     x_session_id: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    _require_api_auth(authorization)
     caller = _caller_from_headers(x_user_id, x_tenant_id, x_role, x_scopes, x_allowed_services, x_session_id)
     runtime = get_runtime()
     agent = ProductionIncidentAgent(runtime)
@@ -94,6 +119,7 @@ def triage_incident(
 
 @app.get("/v1/approvals")
 def list_approvals(
+    authorization: str | None = Header(default=None),
     x_user_id: str | None = Header(default=None),
     x_tenant_id: str | None = Header(default=None),
     x_role: str | None = Header(default=None),
@@ -101,6 +127,7 @@ def list_approvals(
     x_allowed_services: str | None = Header(default=None),
     x_session_id: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    _require_api_auth(authorization)
     caller = _caller_from_headers(x_user_id, x_tenant_id, x_role, x_scopes, x_allowed_services, x_session_id)
     records = get_runtime().approvals.list_records(tenant_id=caller.tenant_id)
     return {"approvals": [record.model_dump(mode="json") for record in records]}
@@ -110,6 +137,7 @@ def list_approvals(
 def decide_approval(
     approval_id: str,
     body: ApprovalDecisionRequest,
+    authorization: str | None = Header(default=None),
     x_user_id: str | None = Header(default=None),
     x_tenant_id: str | None = Header(default=None),
     x_role: str | None = Header(default=None),
@@ -117,6 +145,7 @@ def decide_approval(
     x_allowed_services: str | None = Header(default=None),
     x_session_id: str | None = Header(default=None),
 ) -> dict[str, Any]:
+    _require_api_auth(authorization)
     caller = _caller_from_headers(x_user_id, x_tenant_id, x_role, x_scopes, x_allowed_services, x_session_id)
     runtime = get_runtime()
     try:
@@ -141,13 +170,34 @@ def decide_approval(
 
 
 @app.get("/v1/audit/verify")
-def verify_audit() -> dict[str, Any]:
+def verify_audit(
+    authorization: str | None = Header(default=None),
+    x_user_id: str | None = Header(default=None),
+    x_tenant_id: str | None = Header(default=None),
+    x_role: str | None = Header(default=None),
+    x_scopes: str | None = Header(default=None),
+    x_allowed_services: str | None = Header(default=None),
+    x_session_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_api_auth(authorization)
+    _caller_from_headers(x_user_id, x_tenant_id, x_role, x_scopes, x_allowed_services, x_session_id)
     return get_runtime().audit.verify_chain().model_dump()
 
 
 @app.get("/v1/audit/{trace_id}")
-def get_audit(trace_id: str) -> dict[str, Any]:
-    events = get_runtime().audit.events_for_trace(trace_id)
+def get_audit(
+    trace_id: str,
+    authorization: str | None = Header(default=None),
+    x_user_id: str | None = Header(default=None),
+    x_tenant_id: str | None = Header(default=None),
+    x_role: str | None = Header(default=None),
+    x_scopes: str | None = Header(default=None),
+    x_allowed_services: str | None = Header(default=None),
+    x_session_id: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_api_auth(authorization)
+    caller = _caller_from_headers(x_user_id, x_tenant_id, x_role, x_scopes, x_allowed_services, x_session_id)
+    events = [event for event in get_runtime().audit.events_for_trace(trace_id) if event.tenant_id == caller.tenant_id]
     if not events:
         raise HTTPException(status_code=404, detail="trace not found")
     return {"trace_id": trace_id, "events": [event.model_dump(mode="json") for event in events]}

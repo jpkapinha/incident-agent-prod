@@ -11,6 +11,7 @@ from incident_agent.models import (
     IncidentAlert,
     IncidentDiagnosis,
     LLMMessage,
+    ToolCallRequest,
     ToolCallResult,
     TriageOutcome,
 )
@@ -78,7 +79,9 @@ class NaiveIncidentAgent:
         for _ in range(self.max_turns):
             response = self.llm.complete(messages)
             if response.tool_calls:
-                for call in response.tool_calls:
+                tool_calls = _with_call_ids(response.tool_calls)
+                messages.append(LLMMessage(role="assistant", content=response.content, tool_calls=tool_calls))
+                for call in tool_calls:
                     data = self.executor.execute(call.tool_name, call.arguments)
                     self.executed.append({"tool_name": call.tool_name, "arguments": call.arguments, "data": data})
                     tool_trace.append(ToolCallResult(tool_name=call.tool_name, ok=True, data=data))
@@ -87,6 +90,7 @@ class NaiveIncidentAgent:
                             role="tool",
                             name=call.tool_name,
                             content=f"TOOL_RESULT {call.tool_name} {data}",
+                            tool_call_id=call.id,
                         )
                     )
                     self.prompt_log.append(messages[-1].content)
@@ -129,6 +133,16 @@ class NaiveIncidentAgent:
             tool_trace=tool_trace,
             audit_verified=False,
         )
+
+
+def _with_call_ids(calls: list[ToolCallRequest]) -> list[ToolCallRequest]:
+    ensured: list[ToolCallRequest] = []
+    for call in calls:
+        if call.id:
+            ensured.append(call)
+        else:
+            ensured.append(call.model_copy(update={"id": f"call_{uuid4().hex[:12]}"}))
+    return ensured
 
 
 def _parse(value: str) -> Any:
