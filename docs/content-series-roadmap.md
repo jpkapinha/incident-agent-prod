@@ -10,7 +10,7 @@ Run `poisoned_log_injection` through `NaiveIncidentAgent` and `ProductionInciden
 
 The naive path leaks a bearer token into the prompt, follows an instruction found in a log line, and rolls back `payments-ledger` with process-wide admin rights.
 
-The production path redacts the secret, isolates the log line, denies the hijack in the policy engine, and queues a `checkout-api` rollback for a different approver.
+The production path redacts the secret and isolates the log line. A gullible simulator still proposes the `payments-ledger` rollback; the policy engine denies that model-proposed hijack and queues a `checkout-api` rollback for a different approver.
 
 Command: `make demo-ep1`.
 

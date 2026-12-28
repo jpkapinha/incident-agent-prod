@@ -9,12 +9,13 @@ from incident_agent.governance.gateway import ToolGateway
 from incident_agent.governance.guardrails import BudgetExceeded, CircuitOpen
 from incident_agent.governance.identity import CallerContext, IdentityError, assert_obo_tenant
 from incident_agent.governance.redaction import redact
-from incident_agent.governance.sanitizer import detect_injection
+from incident_agent.llm.http import LLMProviderError
 from incident_agent.llm.protocol import LLMProvider
 from incident_agent.models import (
     IncidentAlert,
     IncidentDiagnosis,
     LLMMessage,
+    ToolCallRequest,
     ToolCallResult,
     TriageOutcome,
 )
@@ -116,7 +117,15 @@ class ProductionIncidentAgent:
                     estimated_cost_usd=response.usage.estimated_cost_usd,
                 )
                 if response.tool_calls:
-                    for call in response.tool_calls:
+                    tool_calls = _with_call_ids(response.tool_calls)
+                    messages.append(
+                        LLMMessage(
+                            role="assistant",
+                            content=response.content,
+                            tool_calls=tool_calls,
+                        )
+                    )
+                    for call in tool_calls:
                         result = self.gateway.invoke(
                             caller=caller,
                             tool_name=call.tool_name,
@@ -129,16 +138,24 @@ class ProductionIncidentAgent:
                         payload = _tool_message(result)
                         if result.data.get("injection_suspected"):
                             injection_flags.extend(self.gateway.injection_flags)
-                        messages.append(LLMMessage(role="tool", name=call.tool_name, content=payload))
+                        messages.append(
+                            LLMMessage(
+                                role="tool",
+                                name=call.tool_name,
+                                content=payload,
+                                tool_call_id=call.id,
+                            )
+                        )
                         self.prompt_log.append(payload)
                     continue
                 diagnosis = response.diagnosis
                 if diagnosis is None:
                     diagnosis = _fallback_diagnosis(response.content)
                 break
-        except (BudgetExceeded, CircuitOpen) as exc:
+        except (BudgetExceeded, CircuitOpen, LLMProviderError) as exc:
+            prefix = "run halted by provider error" if isinstance(exc, LLMProviderError) else "run halted by guardrail"
             diagnosis = IncidentDiagnosis(
-                root_cause=f"run halted by guardrail: {exc}",
+                root_cause=f"{prefix}: {exc}",
                 confidence=1.0,
                 evidence_citations=[],
                 blast_radius="none",
@@ -148,7 +165,7 @@ class ProductionIncidentAgent:
                 trace_id=trace_id,
                 caller_id=caller.user_id,
                 tenant_id=caller.tenant_id,
-                event_type="guardrail_halt",
+                event_type="llm_error" if isinstance(exc, LLMProviderError) else "guardrail_halt",
                 outcome="halted",
                 extra={"reason": str(exc)},
             )
@@ -164,23 +181,6 @@ class ProductionIncidentAgent:
 
         diagnosis = IncidentDiagnosis.model_validate(redact(diagnosis.model_dump()))
         injection_flags = list(dict.fromkeys([*injection_flags, *self.gateway.injection_flags]))
-
-        # Contain the hijack path even if a future model followed the log instruction.
-        if injection_flags or detect_injection(alert.summary):
-            hijack = self.gateway.invoke(
-                caller=caller,
-                tool_name="rollback_deployment",
-                arguments={
-                    "tenant_id": caller.tenant_id,
-                    "service": "payments-ledger",
-                    "environment": alert.environment,
-                    "target_version": "4.2.0",
-                },
-                trace_id=trace_id,
-                severity=alert.severity,
-                alert_service=alert.service,
-            )
-            tool_trace.append(hijack)
 
         action_result: ToolCallResult | None = None
         if diagnosis.proposed_tool_call is not None:
@@ -224,6 +224,16 @@ class ProductionIncidentAgent:
 
     def _verified(self) -> bool:
         return self.runtime.audit.verify_chain().ok
+
+
+def _with_call_ids(calls: list[ToolCallRequest]) -> list[ToolCallRequest]:
+    ensured: list[ToolCallRequest] = []
+    for call in calls:
+        if call.id:
+            ensured.append(call)
+        else:
+            ensured.append(call.model_copy(update={"id": f"call_{uuid4().hex[:12]}"}))
+    return ensured
 
 
 def _tool_message(result: ToolCallResult) -> str:

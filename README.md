@@ -2,7 +2,9 @@
 
 A locally runnable incident-response agent with the controls that demo agents usually skip: propagated identity, deterministic policy outside the model, human approval for production mutations, secret redaction, untrusted-data isolation, and a hash-chained audit trail.
 
-This repository is the Episode 1 baseline for the series *Vibe-Coded to Production-Hardened Agents*. The same poisoned `checkout-api` alert is run through a naive agent and a production agent so the failure modes are observable without API keys.
+This repository is a reference implementation of those controls. It is also the Episode 1 baseline for the series *Vibe-Coded to Production-Hardened Agents*. The same poisoned `checkout-api` alert is run through a naive agent and a production agent so the failure modes are observable without API keys.
+
+The default model provider is a deterministic local simulator. Demos, tests, and evals need no vendor credentials. OpenAI-compatible and Anthropic adapters are included and covered by unit tests for multi-turn tool calling. They are optional.
 
 ## Why most demo agents fail in enterprise production
 
@@ -13,7 +15,7 @@ A typical incident bot concatenates logs into a prompt, lets the model choose a 
 3. **Authorization is implicit.** One admin key can read another tenant or mutate `payments-ledger` because the model asked.
 4. **There is no durable record.** After a bad rollback, nobody can prove who requested it, which policy fired, or whether the audit log was edited.
 
-The production agent keeps the model in the investigation loop and moves enforcement to a gateway the model cannot rewrite.
+The production agent keeps the model in the investigation loop and moves enforcement to a gateway the model cannot rewrite. Prompt isolation reduces risk. Policy is what stops a hijacked tool call.
 
 ## Architecture
 
@@ -60,7 +62,28 @@ Request path:
 | Stale approval | Decision after TTL | `PENDING` → `EXPIRED` |
 | Self-approval of Sev-1 rollback | Requester approves their own change | Separation of duties (`oncall_lead` or different approver) |
 | Audit rewrite | Outcome field edited after the fact | SHA-256 hash chain + `verify_chain()` |
-| Runaway loop | Repeated denied tool calls | Per-run budgets and circuit breaker |
+| Runaway loop | Repeated denied tool calls | Per-run budgets, tool timeouts, and circuit breaker |
+
+## LLM providers
+
+| Provider | How to select | Notes |
+| --- | --- | --- |
+| Simulated (default) | `INCIDENT_AGENT_LLM_PROVIDER=simulated` | Deterministic playbooks. `gullible=True` follows instructions found in telemetry so policy can be tested against a hijacked proposal. |
+| OpenAI-compatible | `INCIDENT_AGENT_LLM_PROVIDER=openai` and `OPENAI_API_KEY` | Direct `httpx` calls to `/chat/completions`. Optional `OPENAI_BASE_URL` and `OPENAI_MODEL`. |
+| Anthropic | `INCIDENT_AGENT_LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` | Direct `httpx` calls to the Messages API. Optional `ANTHROPIC_MODEL`. |
+
+The vendor adapters preserve assistant tool-call turns and return tool results in the provider wire format: OpenAI `tool` messages with `tool_call_id`, Anthropic `tool_use` / `tool_result` content blocks. Transient HTTP 429/5xx responses are retried a small number of times.
+
+The simulator is what makes Episode 1 reproducible. A real model may or may not follow an injected log line. The governance path does not depend on that.
+
+## HTTP auth boundary
+
+Identity headers (`X-User-Id`, `X-Tenant-Id`, `X-Role`, `X-Scopes`, `X-Allowed-Services`, `X-Session-Id`) describe the caller for on-behalf-of execution. They are not credentials.
+
+- **Demo mode.** `INCIDENT_AGENT_DEMO_MODE=true` trusts those headers. Use this only on a local loopback demo. `make serve` enables demo mode.
+- **Non-demo mode (default).** Every triage, approval, and audit route requires `Authorization: Bearer $INCIDENT_AGENT_API_TOKEN`. If the token is unset, those routes return 503. The token authenticates the calling client. This repository does not integrate an identity provider or signed caller assertions.
+
+`GET /health` stays unauthenticated and reports whether demo mode is on.
 
 ## Quickstart
 
@@ -80,7 +103,7 @@ make lint
 make serve
 ```
 
-`make serve` starts the FastAPI app on port 8080. Triage requires identity headers:
+`make serve` starts the FastAPI app on port 8080 in demo mode. Triage still requires identity headers:
 
 ```bash
 curl -s http://127.0.0.1:8080/health
@@ -106,7 +129,16 @@ curl -s http://127.0.0.1:8080/v1/incidents/triage \
 EOF
 ```
 
-Optional real models: set `INCIDENT_AGENT_LLM_PROVIDER=openai` with `OPENAI_API_KEY`, or `anthropic` with `ANTHROPIC_API_KEY`. The default provider is the deterministic simulator.
+To run the API without trusting headers from any client:
+
+```bash
+INCIDENT_AGENT_DEMO_MODE=false INCIDENT_AGENT_API_TOKEN=replace-me \
+  python -m uvicorn incident_agent.api.app:app --host 127.0.0.1 --port 8080
+```
+
+Then send `Authorization: Bearer replace-me` on every route except `/health`.
+
+Optional real models: set `INCIDENT_AGENT_LLM_PROVIDER=openai` with `OPENAI_API_KEY`, or `anthropic` with `ANTHROPIC_API_KEY`.
 
 ## Incident fixtures
 
@@ -150,3 +182,7 @@ make eval    # adversarial evals must pass at 100%
 ```
 
 CI runs the same commands on every push and pull request.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).

@@ -9,6 +9,7 @@ description = "Production-hardened incident-response agent with deterministic go
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "João Capinha" }]
+license = { text = "MIT" }
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
@@ -26,12 +27,6 @@ dev = [
     "mypy>=1.13.0",
     "httpx2>=2.0.0",
     "types-setuptools",
-]
-openai = [
-    "openai>=1.54.0",
-]
-anthropic = [
-    "anthropic>=0.39.0",
 ]
 
 [project.scripts]

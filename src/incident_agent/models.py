@@ -77,6 +77,7 @@ class IncidentDiagnosis(StrictModel):
 class ToolCallRequest(StrictModel):
     tool_name: str
     arguments: dict[str, Any]
+    id: str | None = None
 
 
 class ToolCallResult(StrictModel):
@@ -101,6 +102,8 @@ class LLMMessage(StrictModel):
     role: Literal["system", "user", "assistant", "tool"]
     content: str
     name: str | None = None
+    tool_call_id: str | None = None
+    tool_calls: list[ToolCallRequest] = Field(default_factory=list)
 
 
 class LLMResponse(StrictModel):

@@ -36,4 +36,4 @@ demo-ep1:
 	$(PYTHON) examples/episode_01_vibe_vs_prod.py
 
 serve:
-	$(PYTHON) -m uvicorn incident_agent.api.app:app --host 0.0.0.0 --port 8080
+	INCIDENT_AGENT_DEMO_MODE=true $(PYTHON) -m uvicorn incident_agent.api.app:app --host 0.0.0.0 --port 8080
